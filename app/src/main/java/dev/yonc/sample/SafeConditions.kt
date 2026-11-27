@@ -17,5 +17,6 @@ fun SafeCondition.label(): String = when (this) {
     SafeCondition.ScreenLocked -> "Lock the screen"
     SafeCondition.Thermal -> "Let the phone cool down"
     SafeCondition.BackgroundWork -> "Allow background running"
+    SafeCondition.OnDeviceChat -> "Paused while you chat"
     else -> name
 }

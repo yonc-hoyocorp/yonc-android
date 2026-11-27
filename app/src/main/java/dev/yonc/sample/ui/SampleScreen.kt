@@ -130,6 +130,7 @@ private fun ModelRow(entry: ModelEntry, isDefault: Boolean, viewModel: SampleVie
 @Composable
 private fun ChatCard(viewModel: SampleViewModel) {
     val availability by viewModel.chatAvailability.collectAsState()
+    val chatModel by viewModel.chatModel.collectAsState()
     val chat by viewModel.chat.collectAsState()
     var draft by remember { mutableStateOf("") }
     val ready = availability == ChatAvailability.Ready
@@ -140,17 +141,23 @@ private fun ChatCard(viewModel: SampleViewModel) {
             Text("On-device chat", style = MaterialTheme.typography.titleMedium)
             Text(
                 "Runs on this phone's engine with the downloaded model; nothing the user types leaves " +
-                    "the device. Chat and Turbo share the engine, so chat works only while Turbo is off.",
+                    "the device. Chat and Turbo share the engine: a message pauses Turbo, and Turbo " +
+                    "comes back after the chat is closed.",
                 style = MaterialTheme.typography.bodySmall,
             )
             InfoRow("Availability", availabilityLabel(availability))
+            // The model the network means chat to run on. While it is not on the phone, download it in
+            // the Model card; until then a conversation opens on another downloaded model.
+            InfoRow("Chat model", chatModelLabel(chatModel))
+            chat.model?.let { InfoRow("This conversation", it) }
 
             chat.history.forEach { message ->
                 ChatLine(if (message.role == ChatRole.MODEL) "Model" else "You", message.content)
             }
             chat.question?.let { question ->
                 ChatLine("You", question)
-                ChatLine("Model", chat.answer.ifEmpty { "…" })
+                // The first message loads the model, and with Turbo on it waits for Turbo to leave.
+                ChatLine("Model", chat.answer.ifEmpty { if (chat.loadingModel) "Loading the model…" else "…" })
             }
             chat.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
 
@@ -183,10 +190,18 @@ private fun ChatLine(who: String, text: String) {
     }
 }
 
+private fun chatModelLabel(model: ModelEntry?): String = when (model) {
+    null -> "not named yet"
+    is ModelEntry.Local -> "${model.info.name} (on this phone)"
+    is ModelEntry.Downloading -> "${model.info.name} (downloading)"
+    is ModelEntry.NotDownloaded -> "${model.info.name} (not downloaded)"
+}
+
 private fun availabilityLabel(availability: ChatAvailability): String = when (availability) {
     ChatAvailability.Ready -> "ready"
     ChatAvailability.NoModel -> "no model on the device yet"
-    ChatAvailability.TurboOn -> "Turbo is on — switch it off to chat"
+    // Never reported as the availability: it is the reason a single message failed.
+    ChatAvailability.TurboOn -> "Turbo took the engine — send again"
 }
 
 // --- Turbo Mode -------------------------------------------------------------------------------

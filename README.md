@@ -11,6 +11,12 @@ screen and the Turbo notification share.
 
 ## What's new since 0.3.0
 
+- **0.7.0:** a chat message sent while Turbo is on pauses Turbo instead of failing, and Turbo
+  comes back by itself after the conversation (section 7); `LocalChatSession.loadingModel` says
+  when a message waits for its model, `LocalChat.model` names the model chat is meant to run on.
+  A download that stops keeps its part and the next one continues from it; the entry says why it
+  stopped (section 3). `ModelInfo.tags` carries the catalogue's tags. `SafeCondition` gains
+  `OnDeviceChat`. The host build needs Android Gradle Plugin 8.6 or newer.
 - **0.6.0:** on-device chat — `yonc.localChat` opens a conversation with a downloaded model and
   streams the reply; it runs only while Turbo is off (section 7). `ModelInfo.licenseUrl` links each
   model's licence terms. Reporting a problem: section 9. No breaking change: a 0.5.0 integration
@@ -60,7 +66,7 @@ dependencyResolutionManagement {
 
 ```kotlin
 dependencies {
-    implementation("dev.yonc:yonc-android:0.6.2")
+    implementation("dev.yonc:yonc-android:0.7.0")
 }
 
 android {
@@ -130,6 +136,16 @@ yonc.models.delete(id)
 catalogue to arrive. The SDK caches the catalogue, so later launches work offline with whatever is
 already downloaded. Model files are 0.5–3.5 GB; recommend Wi-Fi. A downloaded model is a
 `ModelEntry.Local` — only the SDK can create one, so holding it is the proof of download.
+
+A download that stops by itself (no connection, a server error, no space, a damaged file) leaves
+the entry as `ModelEntry.NotDownloaded` with `failure` set: its `reason`, and `receivedBytes` of
+`totalBytes` kept. `download()` returns normally in that case, so read the entry to know how it
+ended. The next download continues after the kept part; `savedBytes` on the entry says how much is
+waiting, also after a restart of the app, and `delete(id)` removes it.
+
+`ModelInfo.tags` carries what the catalogue tags a model with, each `namespace:value`, as served.
+The SDK acts on the tags it knows (`chat:default` names the model `localChat.model` reports), your
+app reads the namespaces it knows, and both ignore the rest.
 
 `defaultModelId` is null before `initialize()` and while no catalogue has named a default; this
 sample marks that model's row and names it on the download button. Ids are `ModelId`, a value
@@ -291,9 +307,11 @@ Nothing the user types and nothing the model answers leaves the phone: a chat tu
 to the network.
 
 ```kotlin
-yonc.localChat.availability                     // StateFlow<ChatAvailability>: Ready, NoModel, TurboOn
+yonc.localChat.availability                     // StateFlow<ChatAvailability>: Ready, NoModel
+yonc.localChat.model                            // StateFlow<ModelEntry?>: the model chat is meant to run on
 
 val session = yonc.localChat.session(local)     // a new, empty conversation on a ModelEntry.Local
+session.loadingModel                            // StateFlow<Boolean>: a message is waiting for its model
 session.send("Salom!").collect { event ->       // Flow<TokenEvent>: cold — collecting runs the turn
     if (!event.thinking) answer.append(event.text)   // reasoning (models that think) is flagged, the answer is plain text
 }
@@ -303,15 +321,27 @@ session.reset()                                 // start over in place
 session.close()                                 // end the conversation: history discarded, model unloaded
 ```
 
-- **Availability.** `Ready`, `NoModel` (nothing downloaded yet) or `TurboOn`. Read it before
-  showing the chat entry; this sample disables the message field otherwise. Chat does not gate on
-  battery, charging or temperature, needs no attestation and no YOnC consent — only a downloaded
-  model.
-- **Chat and Turbo share the device's one engine, so chat runs only while Turbo is off.** A message
-  sent while Turbo is on fails with `ChatUnavailableException` (its `reason` is `TurboOn`) before
-  it reaches the engine; switching Turbo on stops a reply in flight the same way. After Turbo is
-  switched off, chat is available again within seconds. Chat never interrupts a network task, so it
-  does not touch earnings, Turbo statistics, attestation or the Turbo notification.
+- **Availability.** `Ready` (a model is on the device) or `NoModel` (nothing downloaded yet). Read
+  it before showing the chat entry; this sample disables the message field otherwise. Chat does
+  not gate on battery, charging or temperature, needs no attestation and no YOnC consent — only a
+  downloaded model.
+- **The chat's model.** `localChat.model` is the model chat is meant to run on: the first model the
+  catalogue tags `chat:default`, otherwise the device's default model; null until the catalogue
+  lists it. Download it through `yonc.models` while it is a `NotDownloaded`, and start a
+  conversation with it once it is a `Local`. `session(model)` takes any downloaded model, so your
+  app may still run another. This sample shows the chat's model on its card and opens a
+  conversation on it when it is on the phone, otherwise on the first downloaded model.
+- **A message sent while Turbo is on pauses Turbo.** Chat and Turbo share the device's one engine,
+  and a conversation comes first: Turbo leaves the network at once (a task it was running is
+  dropped and earns nothing), the session's model loads and the message is answered. Turbo comes
+  back by itself shortly after `close()` or after your app leaves the screen; the next message
+  pauses it again. While it is paused `safeState.unmet` contains `SafeCondition.OnDeviceChat`.
+  Nothing here switches Turbo off or on. Switching Turbo on stops a reply in flight with
+  `ChatUnavailableException` (its `reason` is `TurboOn`); the next message runs.
+- **Loading.** `session.loadingModel` is true while a message waits for its model: Turbo is leaving
+  the engine, or the model is being loaded into memory. That takes seconds on a large model, so it
+  is the moment to tell the user the model is loading. This sample shows "Loading the model…" in
+  place of the reply while it is true.
 - **One conversation at a time.** `session(model)` starts a new, empty conversation. It keeps its
   own history and builds every prompt from it; you pass only the next message. The engine holds one
   conversation: switching between two sessions rebuilds the other's context on its next message.
@@ -320,17 +350,20 @@ session.close()                                 // end the conversation: history
   a time per session. Every `TokenEvent` carries the engine's metrics (`metrics.ttftMs`,
   `metrics.decodeTokenCount`, `metrics.decodeTokS`). A stopped or failed reply keeps its partial
   answer in `history`, and the next message continues the conversation.
-- **Errors arrive in the flow:** `ChatUnavailableException` (Turbo on, also mid-reply),
+- **Errors arrive in the flow:** `ChatUnavailableException` (Turbo was switched on under the reply,
+  or did not free the engine in time),
   `ChatBusyException` (the session's previous reply is still streaming), `ModelChecksumException`
   (a damaged model file — delete and download again), the engine's own errors (a failed load, an
   engine process that died), `IllegalStateException` on a closed session.
   The next message retries.
 - **Lifecycle.** While a chat is in use, the engine keeps the model loaded in its own process,
   with the SDK's engine notification (`EngineNotification`, section 2) showing. `close()` ends the
-  conversation for good: a reply in flight stops, the history is discarded and the engine unloads
-  the model — the process exits and its notification goes — unless Turbo is on or another
-  session's reply is streaming. The session is finished; the next conversation is a new
-  `session(model)`, whose first message loads the model again. Call it when your chat screen
+  conversation for good: a reply in flight stops, the history is discarded and the engine is given
+  back. With Turbo off the engine unloads the model — the process exits and its notification goes
+  — unless another session's reply is streaming; with Turbo on the model stays loaded for a short
+  while, in case the user comes straight back, and then Turbo returns. The session is finished; the
+  next conversation is a new `session(model)`, whose first message loads the model again when it
+  has left memory. Call it when your chat screen
   closes (this sample's *Close chat* button and the ViewModel's `onCleared`). If Android ends the
   engine process in the background, the next message loads the model again. Chat adds no
   permission and no foreground-service type to what the SDK already declares for Turbo.
@@ -352,8 +385,9 @@ session.close()                                 // end the conversation: history
   Turbo, and a report when the engine fails to load a model (the model, accelerator, reason and
   memory; never text). The SDK applies no content filtering of its own; the models carry only
   their own training, so any filtering your app needs is on your side.
-- **Testing the states.** Delete the downloaded model and availability is `NoModel`; switch Turbo
-  on and it is `TurboOn`; with a model on the phone and Turbo off it is `Ready`. Engine failures
+- **Testing the states.** Delete the downloaded model and availability is `NoModel`; with a model on
+  the phone it is `Ready`, with Turbo off or on. Send a message with Turbo on and `safeState.unmet`
+  shows `OnDeviceChat` until shortly after the conversation is closed. Engine failures
   and thermal limits cannot be forced from the app. The smallest model in the catalogue is
   Gemma 3 1B; there is no smaller test model. To test against the YOnC test or UAT Router, pass
   its address in `RouterEnvironment` (section 2) with the application id issued for it.
@@ -381,10 +415,11 @@ engine's process (`<your package>:engine`). With a bug report send YOnC:
 ## Known limitations
 
 - arm64-v8a physical devices only; no emulator.
-- Downloads run in the foreground and do not resume after an interruption.
+- Downloads run in the foreground; one that stops continues from its kept part at the next
+  download (section 3).
 - A vendor-restricted device (section 5) cannot serve until the user allows background activity
   on the vendor's own screen; the SDK detects and navigates, the user has to flip the switch.
-- Chat and Turbo share the engine: no chat while Turbo is on (section 7). Chat has no system
+- Chat and Turbo share the engine: a chat pauses Turbo (section 7). Chat has no system
   prompt, sampling or output-length options yet, and a small model is not expected to hold a
   conversation in every language.
 
