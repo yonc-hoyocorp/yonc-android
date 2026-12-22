@@ -103,6 +103,33 @@ class SampleApplication : Application() {
 interface, no dependency-injection framework required. The handle exposes `models`, `turbo`,
 `localChat` and the Android-only `backgroundWork`.
 
+**If your `Application` starts other SDKs.** The inference engine runs in a process of its own,
+`<your package>:engine`, and Android creates your `Application` in every process of your app.
+Whatever `onCreate` starts (analytics, push, payments) starts there too, before the engine. It
+takes memory from the model, and if it is slow or fails, the engine does not come up and Turbo
+never reaches `Connected`. Return from `onCreate` early in that process:
+
+```kotlin
+override fun onCreate() {
+    super.onCreate()
+    if (isEngineProcess()) return   // the engine needs nothing from your Application
+    // your own SDKs start here
+}
+
+private fun isEngineProcess(): Boolean {
+    val process = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        getProcessName()
+    } else {
+        getSystemService(ActivityManager::class.java).runningAppProcesses
+            ?.firstOrNull { it.pid == Process.myPid() }?.processName
+    }
+    return process?.endsWith(":engine") == true
+}
+```
+
+The `return` has to leave `onCreate` itself. If a base class starts the SDKs in its own `onCreate`,
+put the check there: `super.onCreate()` runs before your line.
+
 **Your own Router (optional).** Without an `environment` the SDK talks to the YOnC network its
 release was built for. A partner that operates its own Router instance passes where it lives, once
 per process:
