@@ -11,6 +11,13 @@ screen and the Turbo notification share.
 
 ## What's new since 0.3.0
 
+- **0.8.0:** the host build needs Android Gradle Plugin 8.11 or newer. A model that loads on the
+  phone's GPU but cannot answer there moves to the CPU, in Turbo and in chat. When the inference
+  engine's process does not start within 20 seconds, Turbo shows `Error` and tries again later, and
+  a chat message fails; before, both waited without an end (section 2 says what to check in your
+  `Application`). A Turbo task stops at once when the phone leaves its safe state; before, it had up
+  to 30 seconds to finish. Turbo's first task no longer fails when the phone leaves its safe state
+  and comes back within seconds. No code changes: a 0.7.0 integration moves to 0.8.0 as it is.
 - **0.7.0:** a chat message sent while Turbo is on pauses Turbo instead of failing, and Turbo
   comes back by itself after the conversation (section 7); `LocalChatSession.loadingModel` says
   when a message waits for its model, `LocalChat.model` names the model chat is meant to run on.
@@ -66,7 +73,7 @@ dependencyResolutionManagement {
 
 ```kotlin
 dependencies {
-    implementation("dev.yonc:yonc-android:0.7.0")
+    implementation("dev.yonc:yonc-android:0.8.0")
 }
 
 android {
@@ -106,8 +113,8 @@ interface, no dependency-injection framework required. The handle exposes `model
 **If your `Application` starts other SDKs.** The inference engine runs in a process of its own,
 `<your package>:engine`, and Android creates your `Application` in every process of your app.
 Whatever `onCreate` starts (analytics, push, payments) starts there too, before the engine. It
-takes memory from the model, and if it is slow or fails, the engine does not come up and Turbo
-never reaches `Connected`. Return from `onCreate` early in that process:
+takes memory from the model, and if it is slow or fails, the engine does not come up: after 20
+seconds Turbo shows `Error` and a chat message fails. Return from `onCreate` early in that process:
 
 ```kotlin
 override fun onCreate() {
